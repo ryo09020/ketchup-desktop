@@ -733,11 +733,16 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [pendingMorningTask, currentTask, executeStartFocus]);
 
   const ensureMainWindowVisible = useCallback(() => {
-    try {
-      const win = getCurrentWindow();
-      win.show().catch(() => {});
-      win.setFocus().catch(() => {});
-    } catch {}
+    (async () => {
+      try {
+        const win = getCurrentWindow();
+        if (await win.isMinimized().catch(() => false)) {
+          await win.unminimize().catch(() => {});
+        }
+        await win.show().catch(() => {});
+        await win.setFocus().catch(() => {});
+      } catch {}
+    })();
   }, []);
 
   const startFocus = (task?: Task | null): boolean => {

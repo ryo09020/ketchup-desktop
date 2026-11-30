@@ -216,6 +216,7 @@ export const SmileReportModal: React.FC<SmileReportModalProps> = ({
     }
 
     let isActive = true;
+    let isDisposed = false;
     completedRef.current = false;
     actualScoreRef.current = 0;
     holdMsRef.current = 0;
@@ -240,35 +241,48 @@ export const SmileReportModal: React.FC<SmileReportModalProps> = ({
           );
         }
 
-        const [landmarker, stream] = await Promise.all([
-          getLocalFaceLandmarker(),
-          navigator.mediaDevices.getUserMedia({
+        const acquireStream = async () => {
+          const s = await navigator.mediaDevices.getUserMedia({
             video: {
               width: { ideal: 640 },
               height: { ideal: 480 },
               facingMode: 'user',
             },
             audio: false,
-          }),
+          });
+          if (!isActive || isDisposed) {
+            s.getTracks().forEach((t) => {
+              try {
+                t.stop();
+              } catch {}
+            });
+            return s;
+          }
+          streamRef.current = s;
+          return s;
+        };
+
+        const [landmarker, stream] = await Promise.all([
+          getLocalFaceLandmarker(),
+          acquireStream(),
         ]);
 
         // Guard against race condition if modal closed while awaiting getUserMedia
-        if (!isActive) {
-          stream.getTracks().forEach((t) => t.stop());
+        if (!isActive || isDisposed) {
+          stopCameraStream();
           return;
         }
 
-        streamRef.current = stream;
         const videoEl = videoRef.current;
         if (!videoEl) {
-          stream.getTracks().forEach((t) => t.stop());
+          stopCameraStream();
           return;
         }
 
         videoEl.srcObject = stream;
         await videoEl.play();
 
-        if (!isActive) {
+        if (!isActive || isDisposed) {
           stopCameraStream();
           return;
         }
@@ -374,6 +388,8 @@ export const SmileReportModal: React.FC<SmileReportModalProps> = ({
 
         rafRef.current = requestAnimationFrame(detectLoop);
       } catch (err: any) {
+        isDisposed = true;
+        stopCameraStream();
         if (!isActive) return;
         setIsInitializing(false);
         const msg = isJa
@@ -386,6 +402,7 @@ export const SmileReportModal: React.FC<SmileReportModalProps> = ({
 
     return () => {
       isActive = false;
+      isDisposed = true;
       stopCameraStream();
     };
   }, [isOpen, isJa, stopCameraStream]);
