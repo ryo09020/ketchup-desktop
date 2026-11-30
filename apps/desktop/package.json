@@ -12,6 +12,7 @@
     "test": "echo 'No tests yet'"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.2.3",
     "@tauri-apps/api": "^2.2.0",
     "@tauri-apps/plugin-notification": "^2.2.1",
     "@tauri-apps/plugin-opener": "^2.2.5",

@@ -6,6 +6,7 @@ import { LanguageProvider } from '@/providers/LanguageProvider';
 import { HeaderNav } from '@/components/HeaderNav';
 import { MiniTimer } from '@/components/MiniTimer';
 import { TaskSelectModal } from '@/components/TaskSelectModal';
+import { MorningRoutineModal } from '@/components/SmileReportModal';
 import { TimerPage } from '@/pages/TimerPage';
 import { TaskPage } from '@/pages/TaskPage';
 import { ReportPage } from '@/pages/ReportPage';
@@ -22,6 +23,9 @@ const MainLayout: React.FC = () => {
     isMiniMode,
     isTaskSelectModalOpen,
     closeTaskSelectModal,
+    pendingMorningTask,
+    cancelMorningRoutine,
+    completeMorningRoutine,
     startFocus,
   } = useTimer();
 
@@ -45,6 +49,11 @@ const MainLayout: React.FC = () => {
         isOpen={isTaskSelectModalOpen}
         onClose={closeTaskSelectModal}
         onSelectTask={(task) => startFocus(task)}
+      />
+      <MorningRoutineModal
+        task={pendingMorningTask}
+        onComplete={completeMorningRoutine}
+        onCancel={cancelMorningRoutine}
       />
       <TutorialTour />
     </TutorialProvider>

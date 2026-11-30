@@ -1,8 +1,108 @@
+import { api, Task, PomoRecord, Report } from '@/api/client';
+
 export interface ParsedTaskItem {
   status: string;
   title: string;
   category?: string;
   minutes?: number;
+}
+
+export interface DailyPomoFacts {
+  totalMin: number;
+  totalSec: number;
+  pomoEquivalent: number;
+  sessionCount: number;
+  tasks: Task[];
+}
+
+/**
+ * Returns PC local date string in YYYY-MM-DD format
+ */
+export function getTodayLocalDateStr(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Aggregates pomos and active tasks for a specific local date (YYYY-MM-DD).
+ * Shared between ReportEditor and TimerProvider so fact aggregation logic is never duplicated.
+ */
+export async function fetchDailyPomoFacts(date: string): Promise<DailyPomoFacts> {
+  const [rawPomos, allTasks]: [PomoRecord[], Task[]] = await Promise.all([
+    api.listPomos(date).catch(() => []),
+    api.listTasks().catch(() => []),
+  ]);
+
+  const pomos = rawPomos.filter((p) => {
+    if (!p.startedAt) return false;
+    const d = new Date(p.startedAt);
+    if (isNaN(d.getTime())) return p.startedAt.startsWith(date);
+    return getTodayLocalDateStr(d) === date;
+  });
+
+  let secSum = 0;
+  const secByTaskId = new Map<string, number>();
+  for (const p of pomos) {
+    const dur = p.durationSec || 0;
+    secSum += dur;
+    if (p.taskId && dur > 0) {
+      secByTaskId.set(p.taskId, (secByTaskId.get(p.taskId) || 0) + dur);
+    }
+  }
+
+  const tasks = allTasks
+    .filter((t) => secByTaskId.has(t.id))
+    .map((t) => ({
+      ...t,
+      actualFocusSec: secByTaskId.get(t.id) || 0,
+    }));
+
+  return {
+    totalMin: Math.floor(secSum / 60),
+    totalSec: secSum % 60,
+    pomoEquivalent: secSum / 1500,
+    sessionCount: pomos.length,
+    tasks,
+  };
+}
+
+/**
+ * Creates or updates today's report with the given goals and smile score,
+ * preserving any existing reflection fields (learnings, challenges, nextActions).
+ */
+export async function upsertMorningReport(params: {
+  date: string;
+  todayGoals: string;
+  selfScore: number;
+}): Promise<Report> {
+  const roundedScore = Math.min(100, Math.max(0, Math.round(params.selfScore)));
+  const [facts, existingReport] = await Promise.all([
+    fetchDailyPomoFacts(params.date),
+    api.getReport(params.date).catch(() => null),
+  ]);
+
+  const parsed = existingReport?.body ? parseReportBody(existingReport.body) : null;
+  const learnings = existingReport?.learnings || parsed?.learnings || '';
+  const challenges = existingReport?.challenges || parsed?.challenges || '';
+  const nextActions = existingReport?.nextActions || parsed?.nextActions || '';
+
+  const body = buildReportMarkdown({
+    ...facts,
+    selfScore: roundedScore,
+    todayGoals: params.todayGoals,
+    learnings,
+    challenges,
+    nextActions,
+  });
+
+  return api.saveReport({
+    publishedDate: params.date,
+    body,
+    autoFacts: params.todayGoals,
+    learnings,
+    challenges,
+    nextActions,
+    selfScore: roundedScore,
+  });
 }
 
 export interface ParsedReport {
@@ -11,6 +111,7 @@ export interface ParsedReport {
   selfScore?: number;
   tasks: ParsedTaskItem[];
   noTasks: boolean;
+  todayGoals: string;
   learnings: string;
   challenges: string;
   nextActions: string;
@@ -91,6 +192,7 @@ export function parseReportBody(body: string): ParsedReport {
     return content;
   };
 
+  const todayGoals = extractSection(/## [^\n]*(?:今日やること・目標|今日やること|Today's Goals|Today's Plan)[^\n]*[\r\n]+([\s\S]*?)(?=\n## |$)/i);
   const learnings = extractSection(/## [^\n]*(?:今日学んだこと・気づき|Learnings|Insights)[^\n]*[\r\n]+([\s\S]*?)(?=\n## |$)/i);
   const challenges = extractSection(/## [^\n]*(?:課題・反省点|Challenges|Issues)[^\n]*[\r\n]+([\s\S]*?)(?=\n## |$)/i);
   const nextActions = extractSection(/## [^\n]*(?:明日のアクション|Next Actions|Tomorrow)[^\n]*[\r\n]+([\s\S]*?)(?=\n## |$)/i);
@@ -101,6 +203,7 @@ export function parseReportBody(body: string): ParsedReport {
     selfScore,
     tasks,
     noTasks: noTasks || tasks.length === 0,
+    todayGoals,
     learnings,
     challenges,
     nextActions,
@@ -117,17 +220,18 @@ export function buildReportMarkdown(params: {
   sessionCount: number;
   selfScore?: number;
   tasks: Array<{ status: string; title: string; category?: string; actualFocusSec?: number }>;
+  todayGoals?: string;
   learnings: string;
   challenges: string;
   nextActions: string;
 }): string {
-  const { totalMin, pomoEquivalent, sessionCount, selfScore, tasks, learnings, challenges, nextActions } = params;
+  const { totalMin, pomoEquivalent, sessionCount, selfScore, tasks, todayGoals, learnings, challenges, nextActions } = params;
 
   let facts = `## **本日の集中実績** (Facts)\n`;
   facts += `- **総集中時間**: ${totalMin}分 (${pomoEquivalent.toFixed(1)} pomo)\n`;
   facts += `- **消化セッション**: ${sessionCount} 回\n`;
   if (selfScore !== undefined && selfScore !== null) {
-    facts += `- **本日の達成度 / やる気度**: ${selfScore}点 / 100点\n`;
+    facts += `- **本日の達成度 / やる気度**: ${Math.round(selfScore)}点 / 100点\n`;
   }
   facts += `\n### 完了・進行したタスク\n`;
 
@@ -156,6 +260,8 @@ export function buildReportMarkdown(params: {
   };
 
   return `${facts}
+## **今日やること・目標**
+${formatSection(todayGoals || '')}
 ## **今日学んだこと・気づき**
 ${formatSection(learnings)}
 ## **課題・反省点**

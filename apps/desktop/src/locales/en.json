@@ -339,6 +339,8 @@
   "reports.scaleMin": "Min",
   "reports.scaleMid": "Mid",
   "reports.scaleMax": "Max",
+  "reports.todayGoalsLabel": "Today's Goals & Plan",
+  "reports.todayGoalsPlaceholder": "Tasks and goals you plan to focus on today...",
   "reports.learningsLabel": "Learnings & Insights",
   "reports.learningsPlaceholder": "What did you learn today? Discoveries, ideas, wins...",
   "reports.challengesLabel": "Challenges & Improvements",

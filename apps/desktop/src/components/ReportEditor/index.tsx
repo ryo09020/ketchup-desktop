@@ -11,11 +11,24 @@ import {
   X,
   Check,
   TrendingUp,
+  Target,
+  Smile,
+  Flame,
+  Zap,
+  Sprout,
+  Coffee,
+  Moon,
 } from 'lucide-react';
 import classes from './index.module.scss';
 import tomatoSvg from '@/assets/tomato.svg';
-import { api, Report, Task, PomoRecord } from '@/api/client';
-import { parseReportBody, buildReportMarkdown } from '@/components/ReportViewer/reportParser';
+import { api, Report, Task } from '@/api/client';
+import {
+  parseReportBody,
+  buildReportMarkdown,
+  fetchDailyPomoFacts,
+  getTodayLocalDateStr,
+} from '@/components/ReportViewer/reportParser';
+import { SmileReportModal, SmileReportResult } from '@/components/SmileReportModal';
 import { useTranslation } from '@/providers/LanguageProvider';
 
 interface ReportEditorProps {
@@ -43,9 +56,13 @@ export const ReportEditor: React.FC<ReportEditorProps> = ({
   const [selfScore, setSelfScore] = useState<number>(75);
 
   // Notion-style reflection inputs
+  const [todayGoals, setTodayGoals] = useState('');
   const [learnings, setLearnings] = useState('');
   const [challenges, setChallenges] = useState('');
   const [nextActions, setNextActions] = useState('');
+  const [isSmileModalOpen, setIsSmileModalOpen] = useState<boolean>(false);
+
+  const isTodayReport = date === getTodayLocalDateStr();
 
   const [isSaving, setIsSaving] = useState(false);
   const [isLoadingFacts, setIsLoadingFacts] = useState(false);
@@ -70,43 +87,12 @@ export const ReportEditor: React.FC<ReportEditorProps> = ({
   const loadFacts = useCallback(async () => {
     setIsLoadingFacts(true);
     try {
-      // 1. Fetch pomos whose startedAt matches this date (local time)
-      const rawPomos: PomoRecord[] = await api.listPomos(date);
-      const pomos = rawPomos.filter((p) => {
-        if (!p.startedAt) return false;
-        const d = new Date(p.startedAt);
-        if (isNaN(d.getTime())) return p.startedAt.startsWith(date);
-        const localDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        return localDate === date;
-      });
-      let secSum = 0;
-      for (const p of pomos) {
-        secSum += p.durationSec || 0;
-      }
-      const m = Math.floor(secSum / 60);
-      const s = secSum % 60;
-      const eq = secSum / 1500;
-
-      setTotalMin(m);
-      setTotalSec(s);
-      setPomoEquivalent(eq);
-      setSessionCount(pomos.length);
-
-      // 2. Fetch tasks performed in this date's pomos
-      const allTasks: Task[] = await api.listTasks();
-      const secByTaskId = new Map<string, number>();
-      for (const p of pomos) {
-        if (p.taskId && (p.durationSec || 0) > 0) {
-          secByTaskId.set(p.taskId, (secByTaskId.get(p.taskId) || 0) + (p.durationSec || 0));
-        }
-      }
-      const activeTasks = allTasks
-        .filter((t) => secByTaskId.has(t.id))
-        .map((t) => ({
-          ...t,
-          actualFocusSec: secByTaskId.get(t.id) || 0,
-        }));
-      setTasks(activeTasks);
+      const facts = await fetchDailyPomoFacts(date);
+      setTotalMin(facts.totalMin);
+      setTotalSec(facts.totalSec);
+      setPomoEquivalent(facts.pomoEquivalent);
+      setSessionCount(facts.sessionCount);
+      setTasks(facts.tasks);
     } catch (err) {
       console.error('Failed to load facts:', err);
     } finally {
@@ -129,19 +115,22 @@ export const ReportEditor: React.FC<ReportEditorProps> = ({
 
       if (existingReport) {
         if (existingReport.selfScore !== undefined && existingReport.selfScore !== null) {
-          setSelfScore(existingReport.selfScore);
+          setSelfScore(Math.round(existingReport.selfScore));
         } else if (existingReport.body) {
           const parsed = parseReportBody(existingReport.body);
           if (parsed.selfScore !== undefined) {
-            setSelfScore(parsed.selfScore);
+            setSelfScore(Math.round(parsed.selfScore));
           }
         }
 
         if (existingReport.body) {
           const parsed = parseReportBody(existingReport.body);
+          setTodayGoals(existingReport.autoFacts || parsed.todayGoals || '');
           setLearnings(existingReport.learnings || parsed.learnings || '');
           setChallenges(existingReport.challenges || parsed.challenges || '');
           setNextActions(existingReport.nextActions || parsed.nextActions || '');
+        } else if (existingReport.autoFacts) {
+          setTodayGoals(existingReport.autoFacts);
         }
       }
 
@@ -155,13 +144,17 @@ export const ReportEditor: React.FC<ReportEditorProps> = ({
   const handleSave = async () => {
     setIsSaving(true);
     try {
+      const roundedScore = Math.min(100, Math.max(0, Math.round(selfScore)));
+      setSelfScore(roundedScore);
+
       const body = buildReportMarkdown({
         totalMin,
         totalSec,
         pomoEquivalent,
         sessionCount,
-        selfScore,
+        selfScore: roundedScore,
         tasks,
+        todayGoals,
         learnings,
         challenges,
         nextActions,
@@ -170,10 +163,11 @@ export const ReportEditor: React.FC<ReportEditorProps> = ({
       const saved = await api.saveReport({
         publishedDate: date,
         body,
+        autoFacts: todayGoals,
         learnings,
         challenges,
         nextActions,
-        selfScore,
+        selfScore: roundedScore,
       });
 
       setNotice(t('reports.savedSuccess'));
@@ -184,6 +178,22 @@ export const ReportEditor: React.FC<ReportEditorProps> = ({
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const handleOpenSmileMeasure = () => {
+    if (!isTodayReport) return;
+    setIsSmileModalOpen(true);
+  };
+
+  const handleSmileMeasureComplete = (result: SmileReportResult) => {
+    setIsSmileModalOpen(false);
+    const roundedScore = Math.min(100, Math.max(0, Math.round(result.score)));
+    setSelfScore(roundedScore);
+    setNotice(
+      language === 'en'
+        ? `Smile score (${roundedScore} pts) applied to slider!`
+        : `笑顔スコア（${roundedScore}点）をスライダーに反映しました！`
+    );
   };
 
   return (
@@ -322,20 +332,54 @@ export const ReportEditor: React.FC<ReportEditorProps> = ({
                 {t('reports.selfScoreTitle')}
               </label>
             </div>
-            <div className={classes.scoreBadge}>
-              <span className={classes.scoreValue}>{selfScore}</span>
-              <span className={classes.scoreUnit}>/ 100 {t('reports.points')}</span>
-              <span className={classes.scoreMood}>
-                {selfScore >= 85
-                  ? `🔥 ${t('reports.moodPeak')}`
-                  : selfScore >= 70
-                  ? `⚡ ${t('reports.moodGood')}`
-                  : selfScore >= 50
-                  ? `🌱 ${t('reports.moodNormal')}`
-                  : selfScore >= 30
-                  ? `☕ ${t('reports.moodTired')}`
-                  : `💤 ${t('reports.moodExhausted')}`}
-              </span>
+            <div className={classes.motivationRightGroup}>
+              {isTodayReport && (
+                <button
+                  type="button"
+                  className={classes.smileMeasureBtn}
+                  onClick={handleOpenSmileMeasure}
+                  title={
+                    language === 'en'
+                      ? 'Measure your smile with camera and update slider (Today only)'
+                      : 'カメラで笑顔を測定してスライダーを更新します（当日のみ）'
+                  }
+                >
+                  <Smile size={15} />
+                  <span>{language === 'en' ? 'Measure Smile' : '笑顔で測定'}</span>
+                </button>
+              )}
+              <div className={classes.scoreBadge}>
+                <span className={classes.scoreValue}>{selfScore}</span>
+                <span className={classes.scoreUnit}>/ 100 {t('reports.points')}</span>
+                <span className={classes.scoreMood}>
+                  {selfScore >= 85 ? (
+                    <>
+                      <Flame size={13} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                      {t('reports.moodPeak')}
+                    </>
+                  ) : selfScore >= 70 ? (
+                    <>
+                      <Zap size={13} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                      {t('reports.moodGood')}
+                    </>
+                  ) : selfScore >= 50 ? (
+                    <>
+                      <Sprout size={13} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                      {t('reports.moodNormal')}
+                    </>
+                  ) : selfScore >= 30 ? (
+                    <>
+                      <Coffee size={13} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                      {t('reports.moodTired')}
+                    </>
+                  ) : (
+                    <>
+                      <Moon size={13} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                      {t('reports.moodExhausted')}
+                    </>
+                  )}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -361,6 +405,23 @@ export const ReportEditor: React.FC<ReportEditorProps> = ({
               <span>100 ({t('reports.scaleMax')})</span>
             </div>
           </div>
+        </section>
+
+        {/* Section: Today's Goals & Plan Input */}
+        <section className={`${classes.inputSection} ${classes.actionsSection}`}>
+          <div className={classes.sectionHeader}>
+            <Target size={18} className={classes.iconActions} />
+            <label className={classes.sectionLabel}>
+              {t('reports.todayGoalsLabel')}
+            </label>
+          </div>
+          <textarea
+            className={classes.notionTextarea}
+            placeholder={t('reports.todayGoalsPlaceholder')}
+            value={todayGoals}
+            onChange={(e) => setTodayGoals(e.target.value)}
+            rows={3}
+          />
         </section>
 
         {/* Section 2: Learnings Input (Notion style auto-grow) */}
@@ -414,6 +475,14 @@ export const ReportEditor: React.FC<ReportEditorProps> = ({
           />
         </section>
       </div>
+
+      <SmileReportModal
+        isOpen={isSmileModalOpen}
+        mode="measure"
+        defaultSkipScore={selfScore}
+        onComplete={handleSmileMeasureComplete}
+        onClose={() => setIsSmileModalOpen(false)}
+      />
     </div>
   );
 };

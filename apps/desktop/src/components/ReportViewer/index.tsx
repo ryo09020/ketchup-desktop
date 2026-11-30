@@ -17,12 +17,23 @@ import {
   X,
   Settings,
   TrendingUp,
+  Target,
+  Flame,
+  Zap,
+  Sprout,
+  Coffee,
+  Moon,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import classes from './index.module.scss';
 import tomatoSvg from '@/assets/tomato.svg';
-import { api, Report, Task, PomoRecord } from '@/api/client';
-import { parseReportBody, buildReportMarkdown } from './reportParser';
+import { Report } from '@/api/client';
+import {
+  parseReportBody,
+  buildReportMarkdown,
+  fetchDailyPomoFacts,
+  DailyPomoFacts,
+} from './reportParser';
 import { useTranslation } from '@/providers/LanguageProvider';
 
 interface ReportViewerProps {
@@ -55,59 +66,17 @@ export const ReportViewer: React.FC<ReportViewerProps> = ({
       : parsed.selfScore;
 
   // Load actual pomo activity for this date (by pomo startedAt) so both saved & new reports strictly show this date's tasks
-  const [dailyFacts, setDailyFacts] = useState<{
-    totalMin: number;
-    totalSec: number;
-    pomoEquivalent: number;
-    sessionCount: number;
-    tasks: Task[];
-  } | null>(null);
+  const [dailyFacts, setDailyFacts] = useState<DailyPomoFacts | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const [rawPomos, allTasks]: [PomoRecord[], Task[]] = await Promise.all([
-          api.listPomos(date),
-          api.listTasks(),
-        ]);
-        if (cancelled) return;
-
-        const pomos = rawPomos.filter((p) => {
-          if (!p.startedAt) return false;
-          const d = new Date(p.startedAt);
-          if (isNaN(d.getTime())) return p.startedAt.startsWith(date);
-          const localDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-          return localDate === date;
-        });
-
-        let secSum = 0;
-        const secByTaskId = new Map<string, number>();
-        for (const p of pomos) {
-          secSum += p.durationSec || 0;
-          if (p.taskId && (p.durationSec || 0) > 0) {
-            secByTaskId.set(p.taskId, (secByTaskId.get(p.taskId) || 0) + (p.durationSec || 0));
-          }
-        }
-
-        const matchedTasks = allTasks
-          .filter((task) => secByTaskId.has(task.id))
-          .map((task) => ({
-            ...task,
-            actualFocusSec: secByTaskId.get(task.id) || 0,
-          }));
-
-        setDailyFacts({
-          totalMin: Math.floor(secSum / 60),
-          totalSec: secSum % 60,
-          pomoEquivalent: secSum / 1500,
-          sessionCount: pomos.length,
-          tasks: matchedTasks,
-        });
-      } catch (err) {
+    fetchDailyPomoFacts(date)
+      .then((facts) => {
+        if (!cancelled) setDailyFacts(facts);
+      })
+      .catch((err) => {
         console.error('Failed to load daily pomo facts:', err);
-      }
-    })();
+      });
     return () => {
       cancelled = true;
     };
@@ -121,6 +90,7 @@ export const ReportViewer: React.FC<ReportViewerProps> = ({
         sessionCount: dailyFacts.sessionCount,
         selfScore: displayScore,
         tasks: dailyFacts.tasks,
+        todayGoals: report.autoFacts || parsed.todayGoals || '',
         learnings: report.learnings || parsed.learnings || '',
         challenges: report.challenges || parsed.challenges || '',
         nextActions: report.nextActions || parsed.nextActions || '',
@@ -402,15 +372,32 @@ export const ReportViewer: React.FC<ReportViewerProps> = ({
                 <span className={classes.scoreInline}>
                   <strong className={classes.itemValuePrimary}>{displayScore} {t('reports.points')}</strong>
                   <span className={classes.scoreMoodPill}>
-                    {displayScore >= 85
-                      ? `🔥 ${t('reports.moodPeak')}`
-                      : displayScore >= 70
-                      ? `⚡ ${t('reports.moodGood')}`
-                      : displayScore >= 50
-                      ? `🌱 ${t('reports.moodNormal')}`
-                      : displayScore >= 30
-                      ? `☕ ${t('reports.moodTired')}`
-                      : `💤 ${t('reports.moodExhausted')}`}
+                    {displayScore >= 85 ? (
+                      <>
+                        <Flame size={12} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                        {t('reports.moodPeak')}
+                      </>
+                    ) : displayScore >= 70 ? (
+                      <>
+                        <Zap size={12} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                        {t('reports.moodGood')}
+                      </>
+                    ) : displayScore >= 50 ? (
+                      <>
+                        <Sprout size={12} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                        {t('reports.moodNormal')}
+                      </>
+                    ) : displayScore >= 30 ? (
+                      <>
+                        <Coffee size={12} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                        {t('reports.moodTired')}
+                      </>
+                    ) : (
+                      <>
+                        <Moon size={12} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                        {t('reports.moodExhausted')}
+                      </>
+                    )}
                   </span>
                 </span>
               ) : (
@@ -454,6 +441,19 @@ export const ReportViewer: React.FC<ReportViewerProps> = ({
                 {t('reports.emptyTasksRecorded')}
               </div>
             )}
+          </div>
+        </section>
+
+        {/* Section: Today's Goals & Plan */}
+        <section className={`${classes.reflectionSection} ${classes.actionsSection}`}>
+          <div className={classes.sectionHeader}>
+            <h2 className={classes.sectionTitle}>
+              <Target size={18} className={classes.iconActions} />
+              <span>{t('reports.todayGoalsLabel')}</span>
+            </h2>
+          </div>
+          <div className={classes.reflectionContent}>
+            {renderBulletList(report.autoFacts || parsed.todayGoals)}
           </div>
         </section>
 
