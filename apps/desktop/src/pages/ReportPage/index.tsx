@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import useSWR from 'swr';
 import classes from './index.module.scss';
 import { ReportCalendar } from '@/components/ReportCalendar';
@@ -28,6 +28,13 @@ export const ReportPage: React.FC = () => {
 
   const currentReport = reports?.find((r) => r.publishedDate === selectedDate);
   const hasCurrentReport = Boolean(currentReport);
+
+  // If a report for selectedDate is newly published (e.g. via the first-pomo Smile Modal), switch to Viewer mode
+  useEffect(() => {
+    if (hasCurrentReport) {
+      setIsEditing(false);
+    }
+  }, [hasCurrentReport, selectedDate]);
 
   const handleSelectDate = (date: string) => {
     setSelectedDate(date);

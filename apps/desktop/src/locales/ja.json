@@ -339,6 +339,8 @@
   "reports.scaleMin": "最低",
   "reports.scaleMid": "普通",
   "reports.scaleMax": "最高",
+  "reports.todayGoalsLabel": "今日やること・目標",
+  "reports.todayGoalsPlaceholder": "今日取り組むタスクや目標、意識したいことなど...",
   "reports.learningsLabel": "今日学んだこと・気づき",
   "reports.learningsPlaceholder": "今日新しく知ったこと、ひらめき、良かった工夫など...",
   "reports.challengesLabel": "課題・反省点",

@@ -2,12 +2,14 @@ import React, { createContext, useContext, useEffect, useRef, useState, useCallb
 import { mutate } from 'swr';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   isPermissionGranted,
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification';
 import { api, Task } from '@/api/client';
+import { getTodayLocalDateStr, upsertMorningReport } from '@/components/ReportViewer/reportParser';
 import { useTranslation } from '@/providers/LanguageProvider';
 import brownNoiseSound from '@/assets/bgm/brown_noise.m4a';
 import synthesizerSound from '@/assets/bgm/synthesizer.m4a';
@@ -33,6 +35,9 @@ interface TimerContextType {
   isTaskSelectModalOpen: boolean;
   openTaskSelectModal: () => void;
   closeTaskSelectModal: () => void;
+  pendingMorningTask: Task | null;
+  cancelMorningRoutine: () => void;
+  completeMorningRoutine: (todayGoals: string, smileScore: number) => Promise<void>;
   toggleMiniMode: () => void;
   startFocus: (task?: Task | null) => boolean;
   startBreak: (durationSec?: number) => void;
@@ -49,6 +54,7 @@ interface TimerContextType {
 
 const TERM_STORAGE_KEY = 'ketchup_last_term_sec';
 const DEFAULT_BGM_STORAGE_KEY = 'ketchup_default_bgm';
+const FIRST_POMO_STORAGE_KEY = 'ketchup_first_pomo_date_v1';
 const DEFAULT_SHORT_BREAK_SEC = 5 * 60; // 300
 const DEFAULT_LONG_BREAK_SEC = 15 * 60; // 900
 const LONG_BREAK_INTERVAL = 4;
@@ -330,6 +336,13 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isMiniMode, setIsMiniMode] = useState<boolean>(false);
   const [isChimePlaying, setIsChimePlaying] = useState<boolean>(false);
   const [isTaskSelectModalOpen, setIsTaskSelectModalOpen] = useState<boolean>(false);
+  const [pendingMorningTask, setPendingMorningTask] = useState<Task | null>(null);
+
+  const firstPomoDateRef = useRef<string | null>(localStorage.getItem(FIRST_POMO_STORAGE_KEY));
+
+  const cancelMorningRoutine = useCallback(() => {
+    setPendingMorningTask(null);
+  }, []);
 
   const openTaskSelectModal = useCallback(() => {
     setIsTaskSelectModalOpen(true);
@@ -355,19 +368,26 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // 無音音源 (20KB) は常に起動時にメモリキャッシュしておく
     getAudioBlobUrl(muteSound);
 
-    // Load today's completed session count from DB to restore daily streak
-    api.listPomos().then((allPomos) => {
-      const now = new Date();
+    const todayStr = getTodayLocalDateStr();
+    Promise.all([
+      api.listPomos().catch(() => []),
+      api.getReport(todayStr).catch(() => null),
+    ]).then(([allPomos, todayReport]) => {
       const todayCount = allPomos.filter((p) => {
-        const s = new Date(p.startedAt);
-        return (
-          s.getFullYear() === now.getFullYear() &&
-          s.getMonth() === now.getMonth() &&
-          s.getDate() === now.getDate()
-        );
+        if (!p.startedAt) return false;
+        return getTodayLocalDateStr(new Date(p.startedAt)) === todayStr;
       }).length;
       setPomoStreak(todayCount);
-    }).catch(() => { });
+
+      if (todayCount > 0) {
+        firstPomoDateRef.current = todayStr;
+        localStorage.setItem(FIRST_POMO_STORAGE_KEY, todayStr);
+      } else if (firstPomoDateRef.current === todayStr && !todayReport) {
+        // DBから日報とpomoが消去されてリセットされた場合は初回ポモドーロフラグもクリア
+        firstPomoDateRef.current = null;
+        localStorage.removeItem(FIRST_POMO_STORAGE_KEY);
+      }
+    }).catch(() => {});
 
     // Request OS notification permission
     isPermissionGranted().then((granted) => {
@@ -672,16 +692,7 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [phase, handlePomoCompleted, handleBreakCompleted, syncTrayTitle]);
 
-  const startFocus = (task?: Task | null): boolean => {
-    stopChime();
-    const selected = task !== undefined ? task : currentTask;
-    if (!selected) {
-      if (isMiniMode) {
-        toggleMiniMode();
-      }
-      setIsTaskSelectModalOpen(true);
-      return false;
-    }
+  const executeStartFocus = useCallback((selected: Task) => {
     setCurrentTask(selected);
     setIsTaskSelectModalOpen(false);
     setPhase('FOCUS');
@@ -695,6 +706,67 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     syncTrayTitle('FOCUS', termDurationSec);
     syncBackendSession('FOCUS', termDurationSec, selected);
+  }, [termDurationSec, syncTrayTitle, syncBackendSession]);
+
+  const completeMorningRoutine = useCallback(async (todayGoals: string, smileScore: number) => {
+    const targetTask = pendingMorningTask || currentTask;
+    setPendingMorningTask(null);
+
+    const todayStr = getTodayLocalDateStr();
+    firstPomoDateRef.current = todayStr;
+    localStorage.setItem(FIRST_POMO_STORAGE_KEY, todayStr);
+
+    if (targetTask) {
+      executeStartFocus(targetTask);
+    }
+
+    try {
+      await upsertMorningReport({
+        date: todayStr,
+        todayGoals,
+        selfScore: smileScore,
+      });
+      mutate('reports');
+    } catch (err) {
+      console.error('Failed to publish/update morning report:', err);
+    }
+  }, [pendingMorningTask, currentTask, executeStartFocus]);
+
+  const ensureMainWindowVisible = useCallback(() => {
+    try {
+      const win = getCurrentWindow();
+      win.show().catch(() => {});
+      win.setFocus().catch(() => {});
+    } catch {}
+  }, []);
+
+  const startFocus = (task?: Task | null): boolean => {
+    stopChime();
+    const selected = task !== undefined ? task : currentTask;
+    if (!selected) {
+      if (isMiniMode) {
+        toggleMiniMode();
+      }
+      ensureMainWindowVisible();
+      setIsTaskSelectModalOpen(true);
+      return false;
+    }
+    setCurrentTask(selected);
+    setIsTaskSelectModalOpen(false);
+
+    const todayStr = getTodayLocalDateStr();
+
+    // 日報が発行済みかどうかにかかわらず、その日最初のポモドーロ開始時は必ず「目標入力 → 笑顔記録 → 日報保存」を行う
+    if (firstPomoDateRef.current !== todayStr) {
+      if (isMiniMode) {
+        toggleMiniMode();
+      }
+      ensureMainWindowVisible();
+      setPendingMorningTask(selected);
+      return false;
+    }
+
+    executeStartFocus(selected);
     return true;
   };
 
@@ -872,6 +944,9 @@ export const TimerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         isTaskSelectModalOpen,
         openTaskSelectModal,
         closeTaskSelectModal,
+        pendingMorningTask,
+        cancelMorningRoutine,
+        completeMorningRoutine,
         toggleMiniMode,
         startFocus,
         startBreak,
